@@ -1,7 +1,7 @@
 'use strict';
 
 const selection = new Set();
-let multi = false, presentation = 'flat', arrangement = 0, radialCenter = '';
+let multi = false, presentation = 'flat', arrangement = 0, radialCenter = '', roleExpandAll = false;
 const initialCamera = {yaw: -.38, pitch: .38, scale: 1, x:0, y:0};
 let camera = {...initialCamera}, sceneView, spacePan=false;
 const layouts = new Map();
@@ -28,6 +28,28 @@ function neighborsOf(nodes, edges) {
   neighbors.get(e.to).add(e.from);
  }
  return neighbors;
+}
+function roleRoutes(links,active,expand){
+ const visible=links.filter(l=>active.has(l.edge.id));
+ if(expand)return {routes:visible,bundles:[]};
+ const rows=new Map();
+ for(const l of visible){
+  const a=l.a.role==='@execution'?l.a:l.b.role==='@execution'?l.b:null;
+  const h=l.a.role==='@collaboration'?l.a:l.b.role==='@collaboration'?l.b:null;
+  if(!a||!h)continue;
+  if(!rows.has(a.id))rows.set(a.id,{agent:a,hubs:new Map(),links:[]});
+  const r=rows.get(a.id);r.hubs.set(h.id,h);r.links.push(l);
+ }
+ const sets=new Map();
+ for(const r of rows.values()){
+  if(r.hubs.size<4)continue;
+  const k=JSON.stringify([...r.hubs.keys()].sort());
+  if(!sets.has(k))sets.set(k,[]);
+  sets.get(k).push(r);
+ }
+ const bundles=[...sets.values()].filter(r=>r.length>1).map(r=>({agents:r.map(x=>x.agent),hubs:[...r[0].hubs.values()],links:r.flatMap(x=>x.links)}));
+ const hidden=new Set(bundles.flatMap(b=>b.links.map(l=>l.edge.id)));
+ return {routes:visible.filter(l=>!hidden.has(l.edge.id)),bundles};
 }
 function roleLayout(nodes, edges, pass=0) {
  const roles=[
@@ -213,7 +235,18 @@ function paintSpace() {
  }).join('');
  const identityArt = model.copies.map(({a,b})=>'<path class="space-identity" data-identity="'+esc(a.id)+'" d="'+line(project(a),project(b))+'" opacity="'+(selection.has(a.id)||focus===a.id?.95:filtered?.19:.52)+'"/>').join('');
  const details=scale>=1.4, channelLabels=[];
- const routeArt = model.links.map(({a,b,edge})=>{
+ const roleView=presentation==='roles';
+ const rendered=roleView?roleRoutes(model.links,active,Boolean(filtered||roleExpandAll)):{routes:model.links,bundles:[]};
+ const bundleArt=rendered.bundles.map(b=>{
+  const avg=(ps,k)=>ps.reduce((v,p)=>v+p[k],0)/ps.length;
+  const hub={x:avg(b.hubs,'x'),y:avg(b.hubs,'y'),z:avg(b.hubs,'z')};
+  const target=project(hub),junction=project({...hub,y:hub.y-72});
+  const color='#e8bb70',label=b.agents.length+' × '+b.hubs.length+' · '+(b.agents.length*b.hubs.length)+' 组关联';
+  const stroke=(a,v,w,opacity)=>'<path d="'+line(a,v)+'" fill="none" stroke="'+color+'" stroke-width="'+w+'" opacity="'+opacity+'" stroke-dasharray="4 3"/>';
+  const x=Math.max(72,Math.min(width-72,junction.x)),y=junction.y-13;
+  return '<g pointer-events="none" class="role-bundle"><title>'+esc(label+'，选择节点展开真实连接')+'</title>'+b.agents.map(p=>stroke(project(p),junction,1.8,.8)).join('')+stroke(junction,target,3,.8)+b.hubs.map(p=>stroke(target,project(p),1,.35)).join('')+'<circle cx="'+junction.x+'" cy="'+junction.y+'" r="4" fill="'+color+'"/><rect x="'+(x-68)+'" y="'+(y-10)+'" width="136" height="20" rx="5" fill="#24201a" stroke="'+color+'"/><text x="'+x+'" y="'+(y+4)+'" font-size="11" text-anchor="middle" fill="'+color+'">'+esc(label)+'</text></g>';
+ }).join('');
+ const routeArt = rendered.routes.map(({a,b,edge})=>{
   const u=project(a),v=project(b),d=Math.hypot(v.x-u.x,v.y-u.y)||1,ux=(v.x-u.x)/d,uy=(v.y-u.y)/d;
   const start={x:u.x+ux*8,y:u.y+uy*8},end={x:v.x-ux*8,y:v.y-uy*8};
   const color=layerColor(edge.group),on=active.has(edge.id),path=line(start,end);
@@ -253,16 +286,18 @@ function paintSpace() {
  }).join('');
  const channelArt=channelLabels.map(({edge,u,v})=>{
   const title=edge.channelType|| (edge.channelName?'数据通道':'待补通道');
-  const widthForTag=Math.max(measure(title.slice(0,16),10.5),measure(edge.channelName.slice(0,19),10.5))+18;
-  const h=edge.channelName?28:17,x=(u.x+v.x)/2,y=(u.y+v.y)/2;
+  const name=roleView?[edge.channelName,edge.status].filter(Boolean).join(' · '):edge.channelName;
+  const widthForTag=Math.max(measure(title.slice(0,16),10.5),measure(name.slice(0,19),10.5))+18;
+  const h=name?28:17,x=(u.x+v.x)/2,y=(u.y+v.y)/2;
   const position=reserve([0,-21,21,-42,42].map(offset=>({x:x-widthForTag/2,y:y+offset-h/2,w:widthForTag,h})));
   if(!position)return '';
   const cy=position.y+h/2;
-  return (cy===y?'':'<path class="channel-stem" d="'+line({x,y},{x,y:cy})+'"/>')+channelTag(edge,x,cy);
+  return (cy===y?'':'<path class="channel-stem" d="'+line({x,y},{x,y:cy})+'"/>')+channelTag(edge,x,cy,false,roleView);
  }).join('');
  svg.setAttribute('viewBox','0 0 '+width+' '+height);
- svg.innerHTML=planeArt+identityArt+routeArt+nodeArt+labelArt+channelArt;
+ svg.innerHTML=planeArt+identityArt+bundleArt+routeArt+nodeArt+labelArt+channelArt;
  const meter=screen.querySelector('.zoom b');if(meter)meter.textContent=Math.round(scale*100)+'%';
+ if(roleView){const caption=screen.querySelector('.space-caption');if(caption)caption.textContent=rendered.bundles.length?'共享关系已聚合；点选 Agent 或中转工具展开实际连接。':'显示 '+rendered.routes.length+' 条连接；放大查看通道及状态。';}
 }
 function mountSpace(edges) {
  const svg=screen.querySelector('.space-view');
