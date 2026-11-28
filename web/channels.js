@@ -1,7 +1,7 @@
 const channelText=e=>[e.channelType,e.channelName].filter(Boolean).join(' · ')||'待补通道';
-function channelTag(edge,x,y,small=false){
+function channelTag(edge,x,y,small=false,includeStatus=false){
  const type=edge.channelType|| (edge.channelName?'数据通道':'待补通道');
- const name=edge.channelName||'';
+ const name=includeStatus?[edge.status,edge.channelName].filter(Boolean).join(' · '):edge.channelName||'';
  const size=small?6.8:10.5,line=small?8:12;
  const measure=s=>Array.from(s).reduce((w,c)=>w+(/[^\x00-\x7f]/.test(c)?1:.59),0)*size;
  const title=type.length>16?type.slice(0,15)+'…':type;
