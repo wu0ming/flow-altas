@@ -75,3 +75,61 @@ test('manual and MCP edits share state, stale changes are rejected, deleting a n
  assert.equal(restoredExport.canUndo,undefined);
  const discover=await(await call('/mcp',{jsonrpc:'2.0',id:2,method:'tools/list'})).json();assert.equal(discover.result.tools.length,5);
 });
+
+
+test('role overview aggregates only shared endpoints and preserves focused connections',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('../web/spatial.js',import.meta.url),'utf8');
+ const {roleLayout,roleRoutes}=new Function(source+'\nreturn {roleLayout,roleRoutes};')();
+ const agents=Array.from({length:4},(_,i)=>({id:'a'+i,name:'Agent '+i,type:'AI 助手'}));
+ const hubs=Array.from({length:8},(_,i)=>({id:'h'+i,name:'Hub '+i,type:'文件中转'}));
+ const nodes=[...agents,...hubs,{id:'extra',name:'Source',type:'剪藏入口'}];
+ const edges=agents.flatMap(a=>hubs.map(h=>({id:a.id+'-'+h.id,from:a.id,to:h.id,group:'files'})));
+ edges.push({id:'other',from:'extra',to:'h0',group:'files'});
+ const model=roleLayout(nodes,edges);
+ assert.equal(model.points.length,nodes.length);
+ assert.equal(new Set(model.points.map(p=>p.id)).size,nodes.length);
+ assert.equal(model.links.length,33);
+ const all=new Set(edges.map(e=>e.id));
+ const overview=roleRoutes(model.links,all,false);
+ assert.equal(overview.bundles.length,1);
+ assert.equal(overview.bundles[0].agents.length,4);
+ assert.equal(overview.bundles[0].hubs.length,8);
+ assert.equal(overview.bundles[0].links.length,32);
+ assert.deepEqual(overview.routes.map(l=>l.edge.id),['other']);
+ assert.equal(roleRoutes(model.links,all,true).routes.length,33);
+ for(const n of [...agents,...hubs]){
+  const focused=new Set(edges.filter(e=>e.from===n.id||e.to===n.id).map(e=>e.id));
+  const result=roleRoutes(model.links,focused,true);
+  assert.equal(result.routes.length,focused.size);
+  assert.equal(result.bundles.length,0);
+ }
+ const incomplete=roleRoutes(model.links,new Set(edges.filter(e=>e.id!=='a0-h0').map(e=>e.id)),false);
+ assert.equal(incomplete.bundles[0].links.length,24);
+ assert.equal(incomplete.routes.length,8);
+ assert.equal(roleRoutes([],new Set(),false).bundles.length,0);
+});
+
+
+test('core agents stay in execution even when they share collaboration processes',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const source=await readFile(new URL('../web/spatial.js',import.meta.url),'utf8');
+ const {roleLayout}=new Function(source+'\nreturn {roleLayout};')();
+ const nodes=[
+  ...Array.from({length:4},(_,i)=>({id:'a'+i,name:'Core '+i,type:'核心 Agent'})),
+  {id:'special',name:'Research',type:'研究助手'},
+  {id:'memory',name:'Memory',type:'记忆中枢'},
+  {id:'file',name:'File',type:'文件中转'},
+  {id:'archive',name:'Archive',type:'知识库'}
+ ];
+ const edges=nodes.slice(0,4).map(n=>({id:n.id+'-memory',from:n.id,to:'memory',group:'memory'}));
+ const m=roleLayout(nodes,edges), core=m.points.filter(p=>p.core);
+ assert.equal(core.length,4);
+ assert.ok(core.every(p=>p.role==='@execution'));
+ assert.equal(new Set(core.map(p=>p.z)).size,1);
+ assert.equal(m.points.find(p=>p.id==='special').role,'@execution');
+ assert.notEqual(m.points.find(p=>p.id==='special').z,core[0].z);
+ assert.equal(m.points.find(p=>p.id==='memory').role,'@collaboration');
+ assert.equal(m.points.find(p=>p.id==='file').role,'@collaboration');
+ assert.equal(m.points.find(p=>p.id==='archive').role,'@resources');
+});

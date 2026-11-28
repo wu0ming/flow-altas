@@ -1,7 +1,7 @@
 'use strict';
 
 const selection = new Set();
-let multi = false, presentation = 'flat', arrangement = 0, radialCenter = '';
+let multi = false, presentation = 'flat', arrangement = 0, radialCenter = '', roleExpandAll = false;
 const initialCamera = {yaw: -.38, pitch: .38, scale: 1, x:0, y:0};
 let camera = {...initialCamera}, sceneView, spacePan=false;
 const layouts = new Map();
@@ -29,7 +29,76 @@ function neighborsOf(nodes, edges) {
  }
  return neighbors;
 }
+function roleRoutes(links,active,expand){
+ const visible=links.filter(l=>active.has(l.edge.id));
+ if(expand)return {routes:visible,bundles:[]};
+ const rows=new Map();
+ for(const l of visible){
+  const a=l.a.role==='@execution'?l.a:l.b.role==='@execution'?l.b:null;
+  const h=l.a.role==='@collaboration'?l.a:l.b.role==='@collaboration'?l.b:null;
+  if(!a||!h)continue;
+  if(!rows.has(a.id))rows.set(a.id,{agent:a,hubs:new Map(),links:[]});
+  const r=rows.get(a.id);r.hubs.set(h.id,h);r.links.push(l);
+ }
+ const sets=new Map();
+ for(const r of rows.values()){
+  if(r.hubs.size<4)continue;
+  const k=JSON.stringify([...r.hubs.keys()].sort());
+  if(!sets.has(k))sets.set(k,[]);
+  sets.get(k).push(r);
+ }
+ const bundles=[...sets.values()].filter(r=>r.length>1).map(r=>({agents:r.map(x=>x.agent),hubs:[...r[0].hubs.values()],links:r.flatMap(x=>x.links)}));
+ const hidden=new Set(bundles.flatMap(b=>b.links.map(l=>l.edge.id)));
+ return {routes:visible.filter(l=>!hidden.has(l.edge.id)),bundles};
+}
+function roleLayout(nodes, edges, pass=0) {
+ const roles=[
+  {id:'@execution',name:'01 · AI 执行层',color:'#85a9ef',y:-165,members:[]},
+  {id:'@collaboration',name:'02 · 中转 / 协作层',color:'#e8bb70',y:0,members:[]},
+  {id:'@resources',name:'03 · 信息源 / 专用归档层',color:'#85c8a5',y:165,members:[]}
+ ];
+ // Classify by the tool's role, never by the process domains it participates in.
+ const roleOf=n=>{
+  const type=(n.type||'').trim();
+  if(/Agent|智能体|AI\s*助手|研究助手|工作应用/i.test(type))return 0;
+  if(/中转|协作|记忆|邮件|资料库|工作平台|共享|平台|代码托管/.test(type))return 1;
+  return 2;
+ };
+ const isCore=n=>/^核心\s*Agent$/i.test((n.type||'').trim());
+ const adj=new Map(nodes.map(n=>[n.id,new Set()]));
+ for(const e of edges){if(adj.has(e.from)&&adj.has(e.to)){adj.get(e.from).add(e.to);adj.get(e.to).add(e.from)}}
+ for(const n of nodes)roles[roleOf(n)].members.push(n);
+ const points=[],planes=[],positions=new Map();
+ const byName=(a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id);
+ function placeRole(r, order){
+  if(!order.length)return;
+  const chunk=(list,max)=>Array.from({length:Math.ceil(list.length/max)},(_,i)=>list.slice(i*max,i*max+max));
+  const core=order.filter(isCore), others=order.filter(n=>!isCore(n));
+  // The four core executors have their own row, not mixed with specialist tools.
+  const rows=r.id==='@execution'&&core.length
+   ?[...chunk(others,6),...chunk(core,4)]
+   :chunk(order,r.id==='@collaboration'?4:Math.min(6,Math.max(1,Math.ceil(Math.sqrt(order.length*2.2)))));
+  const cols=Math.max(...rows.map(row=>row.length)),dx=126,dz=108;
+  const width=Math.max(110,(cols-1)*dx/2+74),depth=Math.max(60,(rows.length-1)*dz/2+52);
+  planes.push({id:r.id,name:r.name,color:r.color,y:r.y,width,depth,role:true});
+  rows.forEach((row,i)=>row.forEach((n,j)=>{
+   const p={id:n.id,domain:'',role:r.id,roleColor:r.color,core:isCore(n),x:(j-(row.length-1)/2)*dx,y:r.y,z:(i-(rows.length-1)/2)*dz};
+   points.push(p);positions.set(n.id,p);
+  }));
+ }
+ // Stable functional grouping; re-layout changes the order only within equivalent categories.
+ const category=n=>/记忆/.test(n.type)?0:/知识|资料/.test(n.type)?1:/中转/.test(n.type)?2:/邮件|工作平台/.test(n.type)?3:4;
+ const sortTie=(a,b)=>pass%2?byName(b,a):byName(a,b);
+ placeRole(roles[1],roles[1].members.sort((a,b)=>category(a)-category(b)||sortTie(a,b)));
+ const anchor=n=>{
+  const linked=[...adj.get(n.id)].map(id=>positions.get(id)).filter(p=>p&&p.role===roles[1].id);
+  return linked.length?linked.reduce((s,p)=>s+p.x+p.z*.28,0)/linked.length:0;
+ };
+ for(const i of [0,2])placeRole(roles[i],roles[i].members.sort((a,b)=>anchor(a)-anchor(b)||sortTie(a,b)));
+ return {points,planes:planes.sort((a,b)=>a.y-b.y),copies:[],links:edges.filter(e=>positions.has(e.from)&&positions.has(e.to)).map(edge=>({edge,a:positions.get(edge.from),b:positions.get(edge.to)}))};
+}
 function spatialLayout(mode, nodes, edges, groups, root, pass) {
+ if(mode==='roles')return roleLayout(nodes,edges,pass);
  const points = [], links = [], copies = [], planes = [];
  const stations = new Map(nodes.map(n => [n.id, new Map()]));
  function place(id, domain, position) {
@@ -149,7 +218,17 @@ function paintSpace() {
  const width = compact ? 420 : 860, height = compact ? 540 : 490;
  const {yaw,pitch,scale} = camera, c=Math.cos(yaw),s=Math.sin(yaw),ct=Math.cos(pitch),st=Math.sin(pitch);
  const span = Math.max(120,...model.points.map(p=>Math.hypot(p.x,p.y,p.z)),...model.planes.map(p=>Math.hypot(p.width,p.y,p.depth)));
- const size = Math.min((width-62)/(span*2),(height-56)/(span*2))*scale;
+ let size = Math.min((width-62)/(span*2),(height-56)/(span*2))*scale;
+ if(presentation==='roles'){
+  // Fit the initial projected footprint, not its bounding sphere. Zoom remains under user control.
+  const corners=model.planes.flatMap(p=>[-1,1].flatMap(u=>[-1,1].map(v=>({x:u*p.width,y:p.y,z:v*p.depth}))));
+  const fit=[...corners,...model.points].map(p=>{
+   const a=initialCamera.yaw,b=initialCamera.pitch,x=p.x*Math.cos(a)+p.z*Math.sin(a),d=p.z*Math.cos(a)-p.x*Math.sin(a);
+   const y=p.y*Math.cos(b)-d*Math.sin(b),z=p.y*Math.sin(b)+d*Math.cos(b),k=1/(1-z/(span*5));
+   return {x:x*k,y:y*k};
+  });
+  size=Math.min((width-96)/(2*Math.max(1,...fit.map(p=>Math.abs(p.x)))),(height-76)/(2*Math.max(1,...fit.map(p=>Math.abs(p.y)))))*scale;
+ }
  function project(p) {
   const x=p.x*c+p.z*s, depth=p.z*c-p.x*s;
   const y=p.y*ct-depth*st, z=p.y*st+depth*ct, k=1/(1-z/(span*5));
@@ -161,13 +240,24 @@ function paintSpace() {
  const filtered = layer || scope!=='全部' || focus || selection.size;
  const planeArt = model.planes.map(p=>{
   const q=[[-1,-1],[1,-1],[1,1],[-1,1]].map(([u,v])=>project({x:p.width*u,y:p.y,z:p.depth*v}));
-  const color=p.id?layerColor(p.id):'#aaa', left=q.reduce((a,b)=>a.x<b.x?a:b);
-  const dim=layer&&p.id!==layer?.35:1;
+  const color=p.color||(p.id?layerColor(p.id):'#aaa'), left=q.reduce((a,b)=>a.x<b.x?a:b);
+  const dim=layer&&(p.role?!model.points.some(n=>n.role===p.id&&connected.has(n.id)):p.id!==layer)?.35:1;
   return '<g opacity="'+dim+'" pointer-events="none"><polygon points="'+q.map(v=>v.x+','+v.y).join(' ')+'" fill="'+color+'" fill-opacity=".09" stroke="'+color+'" stroke-opacity=".55"/><path d="'+line(q[0],q[2])+line(q[1],q[3])+'" stroke="'+color+'" opacity=".15"/><text class="plane-name" x="'+Math.max(6,left.x-8)+'" y="'+(left.y-6)+'" fill="'+color+'">'+esc(p.name)+'</text></g>';
  }).join('');
  const identityArt = model.copies.map(({a,b})=>'<path class="space-identity" data-identity="'+esc(a.id)+'" d="'+line(project(a),project(b))+'" opacity="'+(selection.has(a.id)||focus===a.id?.95:filtered?.19:.52)+'"/>').join('');
  const details=scale>=1.4, channelLabels=[];
- const routeArt = model.links.map(({a,b,edge})=>{
+ const roleView=presentation==='roles';
+ const rendered=roleView?roleRoutes(model.links,active,Boolean(filtered||roleExpandAll)):{routes:model.links,bundles:[]};
+ const bundleArt=rendered.bundles.map(b=>{
+  const avg=(ps,k)=>ps.reduce((v,p)=>v+p[k],0)/ps.length;
+  const hub={x:avg(b.hubs,'x'),y:avg(b.hubs,'y'),z:avg(b.hubs,'z')};
+  const target=project(hub),junction=project({...hub,y:hub.y-72});
+  const color='#e8bb70',label=b.agents.length+' × '+b.hubs.length+' · '+(b.agents.length*b.hubs.length)+' 组关联';
+  const stroke=(a,v,w,opacity)=>'<path d="'+line(a,v)+'" fill="none" stroke="'+color+'" stroke-width="'+w+'" opacity="'+opacity+'" stroke-dasharray="4 3"/>';
+  const x=Math.max(72,Math.min(width-72,junction.x)),y=junction.y-13;
+  return '<g pointer-events="none" class="role-bundle"><title>'+esc(label+'，选择节点展开真实连接')+'</title>'+b.agents.map(p=>stroke(project(p),junction,1.8,.8)).join('')+stroke(junction,target,3,.8)+b.hubs.map(p=>stroke(target,project(p),1,.35)).join('')+'<circle cx="'+junction.x+'" cy="'+junction.y+'" r="4" fill="'+color+'"/><rect x="'+(x-68)+'" y="'+(y-10)+'" width="136" height="20" rx="5" fill="#24201a" stroke="'+color+'"/><text x="'+x+'" y="'+(y+4)+'" font-size="11" text-anchor="middle" fill="'+color+'">'+esc(label)+'</text></g>';
+ }).join('');
+ const routeArt = rendered.routes.map(({a,b,edge})=>{
   const u=project(a),v=project(b),d=Math.hypot(v.x-u.x,v.y-u.y)||1,ux=(v.x-u.x)/d,uy=(v.y-u.y)/d;
   const start={x:u.x+ux*8,y:u.y+uy*8},end={x:v.x-ux*8,y:v.y-uy*8};
   const color=layerColor(edge.group),on=active.has(edge.id),path=line(start,end);
@@ -178,20 +268,20 @@ function paintSpace() {
  const dots=model.points.map(p=>{
   const q=project(p),node=getNode(p.id),chosen=selection.has(p.id)||focus===p.id;
   const visible=!filtered||connected.has(p.id)||chosen;
-  return {...q,p,node,chosen,visible,r:(chosen||p.center?8:6)*q.k};
+  return {...q,p,node,chosen,visible,r:(chosen||p.center?8:p.core?7.5:6)*q.k};
  }).sort((a,b)=>a.z-b.z);
  const nodeArt=dots.map(({x,y,p,node,chosen,visible,r})=>{
-  const domain=p.domain||memberships(p.id)[0]?.id,color=domain?layerColor(domain):'#a7a7a7';
-  return '<g class="space-node" data-node="'+esc(p.id)+'" data-domain="'+esc(p.domain)+'" role="button" tabindex="0" aria-pressed="'+chosen+'" aria-label="'+esc(node.name+(p.domain?' · '+getGroup(p.domain).name:''))+'" transform="translate('+x+' '+y+')" opacity="'+(visible?1:.27)+'"><title>'+esc(node.name)+'</title><circle r="12" fill="transparent"/>'+(chosen||p.center?'<circle r="'+(r+4)+'" stroke="'+color+'" fill="'+color+'" fill-opacity=".17"/>':'')+'<circle r="'+r+'" fill="#231f20" stroke="'+color+'" stroke-width="2"/><circle r="2.1" fill="'+color+'"/></g>';
+  const domain=p.domain||memberships(p.id)[0]?.id,color=p.roleColor||(domain?layerColor(domain):'#a7a7a7');
+  return '<g class="space-node" data-node="'+esc(p.id)+'" data-domain="'+esc(p.domain)+'" role="button" tabindex="0" aria-pressed="'+chosen+'" aria-label="'+esc(node.name+(p.domain?' · '+getGroup(p.domain).name:''))+'" transform="translate('+x+' '+y+')" opacity="'+(visible?1:.27)+'"><title>'+esc(node.name)+'</title><circle r="12" fill="transparent"/>'+(chosen||p.center||p.core?'<circle r="'+(r+4)+'" stroke="'+color+'" fill="'+color+'" fill-opacity=".17"/>':'')+'<circle r="'+r+'" fill="#231f20" stroke="'+color+'" stroke-width="2"/><circle r="2.1" fill="'+color+'"/></g>';
  }).join('');
- const occupied=[];
+ const occupied=presentation==='roles'?dots.map(d=>({x:d.x-d.r-1,y:d.y-d.r-1,w:2*d.r+2,h:2*d.r+2})):[];
  function reserve(boxes){
   const available=boxes.find(b=>b.x>2&&b.x+b.w<width-2&&b.y>2&&b.y+b.h<height-2&&!occupied.some(o=>b.x<o.x+o.w&&b.x+b.w>o.x&&b.y<o.y+o.h&&b.y+b.h>o.y));
   if(available)occupied.push(available);
   return available;
  }
  const measure=(text,size)=>Array.from(text).reduce((n,c)=>n+(/[\u0100-\uffff]/u.test(c)?size:size*.59),0);
- const labelArt=[...dots].sort((a,b)=>Number(b.chosen)-Number(a.chosen)||Number(b.visible)-Number(a.visible)||b.z-a.z).map(({x,y,p,node,r,chosen,visible})=>{
+ const labelArt=[...dots].sort((a,b)=>Number(b.chosen)-Number(a.chosen)||Number(b.visible)-Number(a.visible)||Number(!!b.p.core)-Number(!!a.p.core)||b.z-a.z).map(({x,y,p,node,r,chosen,visible})=>{
   if(!visible&&dots.length>22)return '';
   const card=details&&visible, name=node.name.length>23?node.name.slice(0,22)+'…':node.name;
   const type=node.type.length>22?node.type.slice(0,21)+'…':node.type;
@@ -207,23 +297,25 @@ function paintSpace() {
  }).join('');
  const channelArt=channelLabels.map(({edge,u,v})=>{
   const title=edge.channelType|| (edge.channelName?'数据通道':'待补通道');
-  const widthForTag=Math.max(measure(title.slice(0,16),10.5),measure(edge.channelName.slice(0,19),10.5))+18;
-  const h=edge.channelName?28:17,x=(u.x+v.x)/2,y=(u.y+v.y)/2;
+  const name=roleView?[edge.channelName,edge.status].filter(Boolean).join(' · '):edge.channelName;
+  const widthForTag=Math.max(measure(title.slice(0,16),10.5),measure(name.slice(0,19),10.5))+18;
+  const h=name?28:17,x=(u.x+v.x)/2,y=(u.y+v.y)/2;
   const position=reserve([0,-21,21,-42,42].map(offset=>({x:x-widthForTag/2,y:y+offset-h/2,w:widthForTag,h})));
   if(!position)return '';
   const cy=position.y+h/2;
-  return (cy===y?'':'<path class="channel-stem" d="'+line({x,y},{x,y:cy})+'"/>')+channelTag(edge,x,cy);
+  return (cy===y?'':'<path class="channel-stem" d="'+line({x,y},{x,y:cy})+'"/>')+channelTag(edge,x,cy,false,roleView);
  }).join('');
  svg.setAttribute('viewBox','0 0 '+width+' '+height);
- svg.innerHTML=planeArt+identityArt+routeArt+nodeArt+labelArt+channelArt;
+ svg.innerHTML=planeArt+identityArt+bundleArt+routeArt+nodeArt+labelArt+channelArt;
  const meter=screen.querySelector('.zoom b');if(meter)meter.textContent=Math.round(scale*100)+'%';
+ if(roleView){const caption=screen.querySelector('.space-caption');if(caption)caption.textContent=rendered.bundles.length?'共享关系已聚合；点选 Agent 或中转工具展开实际连接。':'显示 '+rendered.routes.length+' 条连接；放大查看通道及状态。';}
 }
 function mountSpace(edges) {
  const svg=screen.querySelector('.space-view');
  if(!svg){sceneView=null;return}
  const model=cachedLayout(presentation+'|'+radialCenter,()=>spatialLayout(presentation,data.nodes,data.edges,data.groups,radialCenter,arrangement));
  sceneView={svg,model,activeEdges:edges};
- screen.querySelector('.space-caption').textContent=presentation==='layers'?'彩色箭头表示数据通道，灰色点线连接同一工具在不同层的显示点。':(model.center?'中心为 '+getNode(model.center).name+'，按连接步数向外排列。':'暂无节点。');
+ screen.querySelector('.space-caption').textContent=presentation==='roles'?'按工具角色分层，每个工具仅出现一次；彩色箭头保留业务流程与真实通道。':presentation==='layers'?'彩色箭头表示数据通道，灰色点线连接同一工具在不同层的显示点。':(model.center?'中心为 '+getNode(model.center).name+'，按连接步数向外排列。':'暂无节点。');
  paintSpace();
  const fingers=new Map();
  let drag=null,moved=false,previousDistance=0,pending=0,panning=false;
