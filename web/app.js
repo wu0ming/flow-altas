@@ -35,7 +35,7 @@ function renderMap(){
  const nodes=global?data.nodes:uniqueNodes(base);
  if(!global&&!multi&&!nodes.some(n=>n.id===selected))selected=[...nodes].sort((a,b)=>base.filter(e=>e.from===b.id||e.to===b.id).length-base.filter(e=>e.from===a.id||e.to===a.id).length)[0]?.id||'';
  const graph=scene?'<svg class="space-view" tabindex="0" role="group" aria-label="三维图谱，可使用方向键旋转"></svg>':global?atlasDiagram(nodes,data.edges,active,layer,focus):diagram(nodes,base);
- const controls='<div class="space-tools">'+(global?'<div class="seg" aria-label="图谱布局">'+[['flat','平面'],['layers','三维分层'],['radial','三维放射']].map(([id,name])=>'<button class="'+(presentation===id?'on':'')+'" data-presentation="'+id+'" aria-pressed="'+(presentation===id)+'">'+name+'</button>').join('')+'</div>':'')+
+ const controls='<div class="space-tools">'+(global?'<div class="seg" aria-label="图谱布局">'+[['flat','平面'],['roles','三维分层'],['layers','三维流程'],['radial','三维放射']].map(([id,name])=>'<button class="'+(presentation===id?'on':'')+'" data-presentation="'+id+'" aria-pressed="'+(presentation===id)+'">'+name+'</button>').join('')+'</div>':'')+
  '<button class="btn compact" data-action="multi" aria-pressed="'+multi+'">'+(multi?'多选 · '+selection.size:'多选节点')+'</button>'+
  (global?'<button class="btn compact" data-action="relayout">重新布局</button>':'')+(multi&&selection.size?'<button class="compact" data-action="clear-picks">清空</button>':'')+'</div>';
  const title=global?'整体信息流':'域内流程';
