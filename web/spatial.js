@@ -29,7 +29,43 @@ function neighborsOf(nodes, edges) {
  }
  return neighbors;
 }
+function roleLayout(nodes, edges, pass=0) {
+ const roles=[
+  {id:'@execution',name:'01 · AI 执行层',color:'#85a9ef',y:-165,members:[]},
+  {id:'@collaboration',name:'02 · 中转 / 协作层',color:'#e8bb70',y:0,members:[]},
+  {id:'@resources',name:'03 · 信息源 / 专用归档层',color:'#85c8a5',y:165,members:[]}
+ ];
+ const roleOf=n=>/AI 助手|研究助手|工作应用|Agent|智能体/i.test(n.type)?0:/中转|协作|记忆|邮件|资料库|工作平台|共享|平台|代码托管/.test(n.type)?1:2;
+ const adj=new Map(nodes.map(n=>[n.id,new Set()]));
+ for(const e of edges){if(adj.has(e.from)&&adj.has(e.to)){adj.get(e.from).add(e.to);adj.get(e.to).add(e.from)}}
+ for(const n of nodes)roles[roleOf(n)].members.push(n);
+ const points=[],planes=[],positions=new Map();
+ const byName=(a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id);
+ function placeRole(r, order){
+  if(!order.length)return;
+  const cols=Math.min(6,Math.max(1,Math.ceil(Math.sqrt(order.length*2.2))));
+  const rows=Math.ceil(order.length/cols), dx=126,dz=96;
+  const width=Math.max(110,(cols-1)*dx/2+74),depth=Math.max(60,(rows-1)*dz/2+52);
+  planes.push({id:r.id,name:r.name,color:r.color,y:r.y,width,depth,role:true});
+  order.forEach((n,i)=>{
+   const row=Math.floor(i/cols),len=Math.min(cols,order.length-row*cols);
+   const p={id:n.id,domain:'',role:r.id,roleColor:r.color,x:(i%cols-(len-1)/2)*dx,y:r.y,z:(row-(rows-1)/2)*dz};
+   points.push(p);positions.set(n.id,p);
+  });
+ }
+ // Stable functional grouping; re-layout changes the order only within equivalent categories.
+ const category=n=>/记忆/.test(n.type)?0:/知识|资料/.test(n.type)?1:/中转/.test(n.type)?2:/邮件|工作平台/.test(n.type)?3:4;
+ const sortTie=(a,b)=>pass%2?byName(b,a):byName(a,b);
+ placeRole(roles[1],roles[1].members.sort((a,b)=>category(a)-category(b)||sortTie(a,b)));
+ const anchor=n=>{
+  const linked=[...adj.get(n.id)].map(id=>positions.get(id)).filter(p=>p&&p.role===roles[1].id);
+  return linked.length?linked.reduce((s,p)=>s+p.x+p.z*.28,0)/linked.length:0;
+ };
+ for(const i of [0,2])placeRole(roles[i],roles[i].members.sort((a,b)=>anchor(a)-anchor(b)||sortTie(a,b)));
+ return {points,planes:planes.sort((a,b)=>a.y-b.y),copies:[],links:edges.filter(e=>positions.has(e.from)&&positions.has(e.to)).map(edge=>({edge,a:positions.get(edge.from),b:positions.get(edge.to)}))};
+}
 function spatialLayout(mode, nodes, edges, groups, root, pass) {
+ if(mode==='roles')return roleLayout(nodes,edges,pass);
  const points = [], links = [], copies = [], planes = [];
  const stations = new Map(nodes.map(n => [n.id, new Map()]));
  function place(id, domain, position) {
@@ -149,7 +185,17 @@ function paintSpace() {
  const width = compact ? 420 : 860, height = compact ? 540 : 490;
  const {yaw,pitch,scale} = camera, c=Math.cos(yaw),s=Math.sin(yaw),ct=Math.cos(pitch),st=Math.sin(pitch);
  const span = Math.max(120,...model.points.map(p=>Math.hypot(p.x,p.y,p.z)),...model.planes.map(p=>Math.hypot(p.width,p.y,p.depth)));
- const size = Math.min((width-62)/(span*2),(height-56)/(span*2))*scale;
+ let size = Math.min((width-62)/(span*2),(height-56)/(span*2))*scale;
+ if(presentation==='roles'){
+  // Fit the initial projected footprint, not its bounding sphere. Zoom remains under user control.
+  const corners=model.planes.flatMap(p=>[-1,1].flatMap(u=>[-1,1].map(v=>({x:u*p.width,y:p.y,z:v*p.depth}))));
+  const fit=[...corners,...model.points].map(p=>{
+   const a=initialCamera.yaw,b=initialCamera.pitch,x=p.x*Math.cos(a)+p.z*Math.sin(a),d=p.z*Math.cos(a)-p.x*Math.sin(a);
+   const y=p.y*Math.cos(b)-d*Math.sin(b),z=p.y*Math.sin(b)+d*Math.cos(b),k=1/(1-z/(span*5));
+   return {x:x*k,y:y*k};
+  });
+  size=Math.min((width-96)/(2*Math.max(1,...fit.map(p=>Math.abs(p.x)))),(height-76)/(2*Math.max(1,...fit.map(p=>Math.abs(p.y)))))*scale;
+ }
  function project(p) {
   const x=p.x*c+p.z*s, depth=p.z*c-p.x*s;
   const y=p.y*ct-depth*st, z=p.y*st+depth*ct, k=1/(1-z/(span*5));
@@ -161,8 +207,8 @@ function paintSpace() {
  const filtered = layer || scope!=='全部' || focus || selection.size;
  const planeArt = model.planes.map(p=>{
   const q=[[-1,-1],[1,-1],[1,1],[-1,1]].map(([u,v])=>project({x:p.width*u,y:p.y,z:p.depth*v}));
-  const color=p.id?layerColor(p.id):'#aaa', left=q.reduce((a,b)=>a.x<b.x?a:b);
-  const dim=layer&&p.id!==layer?.35:1;
+  const color=p.color||(p.id?layerColor(p.id):'#aaa'), left=q.reduce((a,b)=>a.x<b.x?a:b);
+  const dim=layer&&(p.role?!model.points.some(n=>n.role===p.id&&connected.has(n.id)):p.id!==layer)?.35:1;
   return '<g opacity="'+dim+'" pointer-events="none"><polygon points="'+q.map(v=>v.x+','+v.y).join(' ')+'" fill="'+color+'" fill-opacity=".09" stroke="'+color+'" stroke-opacity=".55"/><path d="'+line(q[0],q[2])+line(q[1],q[3])+'" stroke="'+color+'" opacity=".15"/><text class="plane-name" x="'+Math.max(6,left.x-8)+'" y="'+(left.y-6)+'" fill="'+color+'">'+esc(p.name)+'</text></g>';
  }).join('');
  const identityArt = model.copies.map(({a,b})=>'<path class="space-identity" data-identity="'+esc(a.id)+'" d="'+line(project(a),project(b))+'" opacity="'+(selection.has(a.id)||focus===a.id?.95:filtered?.19:.52)+'"/>').join('');
@@ -181,10 +227,10 @@ function paintSpace() {
   return {...q,p,node,chosen,visible,r:(chosen||p.center?8:6)*q.k};
  }).sort((a,b)=>a.z-b.z);
  const nodeArt=dots.map(({x,y,p,node,chosen,visible,r})=>{
-  const domain=p.domain||memberships(p.id)[0]?.id,color=domain?layerColor(domain):'#a7a7a7';
+  const domain=p.domain||memberships(p.id)[0]?.id,color=p.roleColor||(domain?layerColor(domain):'#a7a7a7');
   return '<g class="space-node" data-node="'+esc(p.id)+'" data-domain="'+esc(p.domain)+'" role="button" tabindex="0" aria-pressed="'+chosen+'" aria-label="'+esc(node.name+(p.domain?' · '+getGroup(p.domain).name:''))+'" transform="translate('+x+' '+y+')" opacity="'+(visible?1:.27)+'"><title>'+esc(node.name)+'</title><circle r="12" fill="transparent"/>'+(chosen||p.center?'<circle r="'+(r+4)+'" stroke="'+color+'" fill="'+color+'" fill-opacity=".17"/>':'')+'<circle r="'+r+'" fill="#231f20" stroke="'+color+'" stroke-width="2"/><circle r="2.1" fill="'+color+'"/></g>';
  }).join('');
- const occupied=[];
+ const occupied=presentation==='roles'?dots.map(d=>({x:d.x-d.r-1,y:d.y-d.r-1,w:2*d.r+2,h:2*d.r+2})):[];
  function reserve(boxes){
   const available=boxes.find(b=>b.x>2&&b.x+b.w<width-2&&b.y>2&&b.y+b.h<height-2&&!occupied.some(o=>b.x<o.x+o.w&&b.x+b.w>o.x&&b.y<o.y+o.h&&b.y+b.h>o.y));
   if(available)occupied.push(available);
@@ -223,7 +269,7 @@ function mountSpace(edges) {
  if(!svg){sceneView=null;return}
  const model=cachedLayout(presentation+'|'+radialCenter,()=>spatialLayout(presentation,data.nodes,data.edges,data.groups,radialCenter,arrangement));
  sceneView={svg,model,activeEdges:edges};
- screen.querySelector('.space-caption').textContent=presentation==='layers'?'彩色箭头表示数据通道，灰色点线连接同一工具在不同层的显示点。':(model.center?'中心为 '+getNode(model.center).name+'，按连接步数向外排列。':'暂无节点。');
+ screen.querySelector('.space-caption').textContent=presentation==='roles'?'按工具角色分层，每个工具仅出现一次；彩色箭头保留业务流程与真实通道。':presentation==='layers'?'彩色箭头表示数据通道，灰色点线连接同一工具在不同层的显示点。':(model.center?'中心为 '+getNode(model.center).name+'，按连接步数向外排列。':'暂无节点。');
  paintSpace();
  const fingers=new Map();
  let drag=null,moved=false,previousDistance=0,pending=0,panning=false;
