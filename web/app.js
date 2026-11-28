@@ -49,6 +49,7 @@ function renderMap(){
  controls+
  graphEditor(diagramSource,global?(focusedDomain||layer):group,activeFlow)+
  (global?'<div class="atlas-tools">'+(scene?'<span class="ring-key">拖动 · 滚轮或捏合缩放</span><button class="btn compact" data-action="space-pan" title="切换拖动方式，按住 Shift 也可平移" aria-pressed="'+spacePan+'">'+(spacePan?'平移中':'旋转中')+'</button>':'<span class="ring-key"><i></i>拖动平移 · 放大查看通道</span>')+selectBox('focusSelect',opt('',multi?'选择已有节点':'全部节点',focus)+data.nodes.map(n=>opt(n.id,n.name+(multi&&selection.has(n.id)?' ✓':''),focus)).join(''))+((layer||focus)?'<button class="reset" data-action="clear-all">清除选择</button>':'')+'</div>':'')+
+ (scene&&presentation==='roles'?'<div class="space-root"><button class="btn compact" data-action="role-expand" aria-pressed="'+roleExpandAll+'">'+(roleExpandAll?'返回聚合总览':'展开全部连线')+'</button></div>':'')+
  (scene&&presentation==='radial'?'<div class="space-root">'+selectBox('rootSelect',opt('','自动选择中心',radialCenter)+data.nodes.map(n=>opt(n.id,n.name,radialCenter)).join(''))+'</div>':'')+
  (view==='graph'?'<div class="graph"><div class="'+(scene?'space-stage':global?'atlas-scroll':'graph-scroll')+'">'+graph+'</div></div>':'<div class="maplist">'+edgeList(active)+'</div>')+
  (scene?'<div class="space-caption"></div>':'')+
@@ -126,7 +127,7 @@ document.addEventListener('click',async e=>{
  else if(d.catalog)chooseGroup(d.catalog);
  else if(d.jump){focusedDomain='';layer='';group='@all';scope='全部';selected=focus=d.jump;zoom=1;syncTab('map')}
  else if(d.trace){focusedDomain='';layer='';group='@all';focus=d.trace;selected=d.trace;zoom=1;renderMap()}
- else if(d.presentation){presentation=d.presentation;view='graph';camera={...initialCamera};zoom=1;renderMap();screen.querySelector('[data-presentation="'+presentation+'"]')?.focus({preventScroll:true})}
+ else if(d.presentation){presentation=d.presentation;roleExpandAll=false;view='graph';camera={...initialCamera};zoom=1;renderMap();screen.querySelector('[data-presentation="'+presentation+'"]')?.focus({preventScroll:true})}
  else if(d.action==='multi'){multi=!multi;if(multi&&(group==='@all'?focus:selected))selection.add(group==='@all'?focus:selected);if(!multi)selection.clear();focus='';renderMap();screen.querySelector('[data-action=multi]')?.focus({preventScroll:true})}
  else if(d.action==='clear-picks'){selection.clear();renderMap()}
  else if(d.remove)pickNode(d.remove);
@@ -136,6 +137,7 @@ document.addEventListener('click',async e=>{
  else if(d.action==='clear-all'){layer='';focus='';renderMap()}
  else if(d.action==='clear-node'){focus='';renderMap()}
  else if(d.action==='expand'){expanded=!expanded;renderMap();screen.querySelector('[data-action=expand]')?.focus({preventScroll:true})}
+ else if(d.action==='role-expand'){roleExpandAll=!roleExpandAll;focus='';layer='';selection.clear();multi=false;renderMap();screen.querySelector('[data-action=role-expand]')?.focus({preventScroll:true})}
  else if(d.action==='space-pan'){spacePan=!spacePan;renderMap();screen.querySelector('[data-action=space-pan]')?.focus({preventScroll:true})}
  else if(d.action==='inspect'){document.querySelector('.atlas-side')?.scrollIntoView({block:'center'})}
  else if(d.newKind)edit(d.newKind);
