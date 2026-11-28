@@ -57,7 +57,14 @@ function roleLayout(nodes, edges, pass=0) {
   {id:'@collaboration',name:'02 · 中转 / 协作层',color:'#e8bb70',y:0,members:[]},
   {id:'@resources',name:'03 · 信息源 / 专用归档层',color:'#85c8a5',y:165,members:[]}
  ];
- const roleOf=n=>/AI 助手|研究助手|工作应用|Agent|智能体/i.test(n.type)?0:/中转|协作|记忆|邮件|资料库|工作平台|共享|平台|代码托管/.test(n.type)?1:2;
+ // Classify by the tool's role, never by the process domains it participates in.
+ const roleOf=n=>{
+  const type=(n.type||'').trim();
+  if(/Agent|智能体|AI\s*助手|研究助手|工作应用/i.test(type))return 0;
+  if(/中转|协作|记忆|邮件|资料库|工作平台|共享|平台|代码托管/.test(type))return 1;
+  return 2;
+ };
+ const isCore=n=>/^核心\s*Agent$/i.test((n.type||'').trim());
  const adj=new Map(nodes.map(n=>[n.id,new Set()]));
  for(const e of edges){if(adj.has(e.from)&&adj.has(e.to)){adj.get(e.from).add(e.to);adj.get(e.to).add(e.from)}}
  for(const n of nodes)roles[roleOf(n)].members.push(n);
@@ -65,15 +72,19 @@ function roleLayout(nodes, edges, pass=0) {
  const byName=(a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id);
  function placeRole(r, order){
   if(!order.length)return;
-  const cols=Math.min(6,Math.max(1,Math.ceil(Math.sqrt(order.length*2.2))));
-  const rows=Math.ceil(order.length/cols), dx=126,dz=96;
-  const width=Math.max(110,(cols-1)*dx/2+74),depth=Math.max(60,(rows-1)*dz/2+52);
+  const chunk=(list,max)=>Array.from({length:Math.ceil(list.length/max)},(_,i)=>list.slice(i*max,i*max+max));
+  const core=order.filter(isCore), others=order.filter(n=>!isCore(n));
+  // The four core executors have their own row, not mixed with specialist tools.
+  const rows=r.id==='@execution'&&core.length
+   ?[...chunk(others,6),...chunk(core,4)]
+   :chunk(order,r.id==='@collaboration'?4:Math.min(6,Math.max(1,Math.ceil(Math.sqrt(order.length*2.2)))));
+  const cols=Math.max(...rows.map(row=>row.length)),dx=126,dz=108;
+  const width=Math.max(110,(cols-1)*dx/2+74),depth=Math.max(60,(rows.length-1)*dz/2+52);
   planes.push({id:r.id,name:r.name,color:r.color,y:r.y,width,depth,role:true});
-  order.forEach((n,i)=>{
-   const row=Math.floor(i/cols),len=Math.min(cols,order.length-row*cols);
-   const p={id:n.id,domain:'',role:r.id,roleColor:r.color,x:(i%cols-(len-1)/2)*dx,y:r.y,z:(row-(rows-1)/2)*dz};
+  rows.forEach((row,i)=>row.forEach((n,j)=>{
+   const p={id:n.id,domain:'',role:r.id,roleColor:r.color,core:isCore(n),x:(j-(row.length-1)/2)*dx,y:r.y,z:(i-(rows.length-1)/2)*dz};
    points.push(p);positions.set(n.id,p);
-  });
+  }));
  }
  // Stable functional grouping; re-layout changes the order only within equivalent categories.
  const category=n=>/记忆/.test(n.type)?0:/知识|资料/.test(n.type)?1:/中转/.test(n.type)?2:/邮件|工作平台/.test(n.type)?3:4;
@@ -257,11 +268,11 @@ function paintSpace() {
  const dots=model.points.map(p=>{
   const q=project(p),node=getNode(p.id),chosen=selection.has(p.id)||focus===p.id;
   const visible=!filtered||connected.has(p.id)||chosen;
-  return {...q,p,node,chosen,visible,r:(chosen||p.center?8:6)*q.k};
+  return {...q,p,node,chosen,visible,r:(chosen||p.center?8:p.core?7.5:6)*q.k};
  }).sort((a,b)=>a.z-b.z);
  const nodeArt=dots.map(({x,y,p,node,chosen,visible,r})=>{
   const domain=p.domain||memberships(p.id)[0]?.id,color=p.roleColor||(domain?layerColor(domain):'#a7a7a7');
-  return '<g class="space-node" data-node="'+esc(p.id)+'" data-domain="'+esc(p.domain)+'" role="button" tabindex="0" aria-pressed="'+chosen+'" aria-label="'+esc(node.name+(p.domain?' · '+getGroup(p.domain).name:''))+'" transform="translate('+x+' '+y+')" opacity="'+(visible?1:.27)+'"><title>'+esc(node.name)+'</title><circle r="12" fill="transparent"/>'+(chosen||p.center?'<circle r="'+(r+4)+'" stroke="'+color+'" fill="'+color+'" fill-opacity=".17"/>':'')+'<circle r="'+r+'" fill="#231f20" stroke="'+color+'" stroke-width="2"/><circle r="2.1" fill="'+color+'"/></g>';
+  return '<g class="space-node" data-node="'+esc(p.id)+'" data-domain="'+esc(p.domain)+'" role="button" tabindex="0" aria-pressed="'+chosen+'" aria-label="'+esc(node.name+(p.domain?' · '+getGroup(p.domain).name:''))+'" transform="translate('+x+' '+y+')" opacity="'+(visible?1:.27)+'"><title>'+esc(node.name)+'</title><circle r="12" fill="transparent"/>'+(chosen||p.center||p.core?'<circle r="'+(r+4)+'" stroke="'+color+'" fill="'+color+'" fill-opacity=".17"/>':'')+'<circle r="'+r+'" fill="#231f20" stroke="'+color+'" stroke-width="2"/><circle r="2.1" fill="'+color+'"/></g>';
  }).join('');
  const occupied=presentation==='roles'?dots.map(d=>({x:d.x-d.r-1,y:d.y-d.r-1,w:2*d.r+2,h:2*d.r+2})):[];
  function reserve(boxes){
@@ -270,7 +281,7 @@ function paintSpace() {
   return available;
  }
  const measure=(text,size)=>Array.from(text).reduce((n,c)=>n+(/[\u0100-\uffff]/u.test(c)?size:size*.59),0);
- const labelArt=[...dots].sort((a,b)=>Number(b.chosen)-Number(a.chosen)||Number(b.visible)-Number(a.visible)||b.z-a.z).map(({x,y,p,node,r,chosen,visible})=>{
+ const labelArt=[...dots].sort((a,b)=>Number(b.chosen)-Number(a.chosen)||Number(b.visible)-Number(a.visible)||Number(!!b.p.core)-Number(!!a.p.core)||b.z-a.z).map(({x,y,p,node,r,chosen,visible})=>{
   if(!visible&&dots.length>22)return '';
   const card=details&&visible, name=node.name.length>23?node.name.slice(0,22)+'…':node.name;
   const type=node.type.length>22?node.type.slice(0,21)+'…':node.type;
